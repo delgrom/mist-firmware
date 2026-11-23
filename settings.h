@@ -15,5 +15,23 @@
   along with this program.  If not, see <http://www.gnu.org/licenses/>.
 */
 
+#include <stdint.h>
+
 unsigned char settings_load(char global);
+void settings_load_core(const char *filename);
 unsigned char settings_save(char global);
+
+extern uint8_t joymenu_select;
+extern uint8_t joymenu_start;
+
+#ifndef COREEXTOTHER
+#define COREEXTOTHER
+#endif
+
+#ifndef MIST_ROOT
+#define MIST_ROOT "/"
+#endif
+
+#ifndef COREEXT
+#define COREEXT "RBF"
+#endif

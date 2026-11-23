@@ -51,6 +51,7 @@ typedef struct {
   char net_netmask[16];
   char net_gateway[16];
 #endif
+  uint8_t joystick_db9_swap;
 } mist_cfg_t;
 
 

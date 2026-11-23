@@ -24,6 +24,8 @@
 extern char s[FF_LFN_BUF + 1];
 
 static uint64_t status;
+uint8_t joymenu_select = 6;
+uint8_t joymenu_start = 7;
 
 // core ini sections
 const ini_section_t core_ini_sections[] = {
@@ -37,12 +39,16 @@ const ini_var_t core_ini_global_vars[] = {
 
 const ini_var_t core_ini_local_vars[] = {
 	{"STATUS", (void*)(&status), UINT64, 0, 0xFFFFFFFFFFFFFFFF, 1},
-	{"JOYSTICK_REMAP", (void*)virtual_joystick_remap, CUSTOM_HANDLER, 0, 0, 1}
+	{"JOYSTICK_REMAP", (void*)virtual_joystick_remap, CUSTOM_HANDLER, 0, 0, 1},
+	{"JOYMENU_SELECT", &joymenu_select, UINT8, 0, 15, 1},
+	{"JOYMENU_START",  &joymenu_start,  UINT8, 0, 15, 1}
 };
 
-static char settings_setup(ini_cfg_t *ini, char global) {
+static char settings_setup(ini_cfg_t *ini, char global, const char *filename) {
 	if(global) {
-		ini->filename = "/MISTCFG.INI";
+		ini->filename = MIST_ROOT "/MISTCFG.INI";
+	} else if (filename) {
+		ini->filename = filename;
 	} else {
 		if(user_io_core_type() == CORE_TYPE_8BIT &&
 		   !user_io_create_config_name(s, "CFG", CONFIG_ROOT)) {
@@ -59,21 +65,36 @@ static char settings_setup(ini_cfg_t *ini, char global) {
 	return 1;
 }
 
-unsigned char settings_load(char global)
+static unsigned char settings_load_file(char global, const char *filename)
 {
 	ini_cfg_t core_ini_cfg;
-	if (!settings_setup(&core_ini_cfg, global))
+	if (!settings_setup(&core_ini_cfg, global, filename))
 		return 0;
+
+	if (!global) {
+		joymenu_select = 6;
+		joymenu_start = 7;
+	}
 
 	ini_parse(&core_ini_cfg, 0, global ? 1 : 2);
 	if (!global) user_io_8bit_set_status(status, ~1);
 	return 1;
 };
 
+unsigned char settings_load(char global)
+{
+	return settings_load_file(global, NULL);
+}
+
+void settings_load_core(const char *filename)
+{
+	settings_load_file(false, filename);
+}
+
 unsigned char settings_save(char global)
 {
 	ini_cfg_t core_ini_cfg;
-	if (!settings_setup(&core_ini_cfg, global))
+	if (!settings_setup(&core_ini_cfg, global, NULL))
 		return 0;
 	if (!global) status = user_io_8bit_set_status(0,0);
 	virtual_joystick_remap_init(true);

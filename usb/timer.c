@@ -23,6 +23,7 @@ void timer_delay_msec(msec_t t) {
   while(GetRTTC() - now < t);
 }
 
+#ifndef RP2040
 RAMFUNC void delay_usec(unsigned int delay)
 {
   unsigned int count = (delay * (MCLK / 1000000 / 4));
@@ -38,3 +39,4 @@ RAMFUNC void delay_usec(unsigned int delay)
     : "cc"
   );
 }
+#endif

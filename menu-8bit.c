@@ -80,6 +80,13 @@ static menu_page_plugin_t *get_page_plugin(const char *plugin_id) {
 	}
 	return NULL;
 }
+#ifdef RP2040
+static void strpad(char *d, char c, int n) {
+	d += strlen(d);
+	while (n-- > 0) *d++ = c;
+	*d = '\0';
+}
+#endif
 
 static void substrcpy(char *d, char *s, char idx) {
 	char p = 0;
@@ -465,8 +472,12 @@ static char GetMenuItem_8bit(uint8_t idx, char action, menu_item_t *item) {
 			s[0] = ' ';
 			substrcpy(s+1, p, 1);
 			strcat(s, ":");
-			l = 26-l-strlen(s); 
+			l = 26-l-strlen(s);
+#ifdef RP2040
+			strpad(s, ' ', l);
+#else
 			while(l-- >= 0) strcat(s, " ");
+#endif
 			substrcpy(s+strlen(s), p, 2+x);
 		} else {
 			return 0;
@@ -544,10 +555,12 @@ void Setup8bitMenu() {
 	}
 
 	// set helptext with core display on top of basic info
+#ifndef NO_CUSTOM_HELPTEXT
 	strcpy(helptext_custom, HELPTEXT_SPACER);
 	strcat(helptext_custom, OsdCoreName());
 	strcat(helptext_custom, helptexts[HELPTEXT_MAIN]);
 	helptext=helptext_custom;
+#endif
 
 	iprintf("Setting up 8bit menu\n");
 	SetupMenu(GetMenuPage_8bit, GetMenuItem_8bit, KeyEvent_8bit);
