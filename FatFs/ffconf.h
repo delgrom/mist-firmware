@@ -18,8 +18,8 @@
 /  and optional writing functions as well. */
 
 
-#ifdef CONFIG_HAVE_ETH
-#define FF_FS_MINIMIZE	0   /* the FTP server needs f_stat/f_unlink/f_mkdir/f_rename/f_truncate */
+#if defined(CONFIG_HAVE_ETH) || defined(HAVE_MEGACD)
+#define FF_FS_MINIMIZE	0   /* FTP and Mega CD need f_stat and f_unlink */
 #else
 #define FF_FS_MINIMIZE	1
 #endif

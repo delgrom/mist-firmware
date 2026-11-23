@@ -1,7 +1,5 @@
 #include <string.h>
 #include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 #include "psx.h"
 #include "cue_parser.h"
 #include "user_io.h"
@@ -36,10 +34,11 @@ typedef struct
 	uint32_t reserved;
 } __attribute__ ((packed)) track_t;
 
+#define PSX_SECTOR_SIZE 2352
 #define SBI_HEADER_SIZE 4
 #define SBI_BLOCK_SIZE  14
 
-static uint32_t libCryptSectors[16] =
+static const uint16_t libCryptSectors[16] =
 {
 	14105,
 	14231,
@@ -68,7 +67,7 @@ static uint16_t psx_libCryptMask(FIL* sbi_file)
 		for (int i = 0;; i++)
 		{
 			int pos = SBI_HEADER_SIZE + i * SBI_BLOCK_SIZE;
-			if (pos >= br) break;
+			if (pos + SBI_BLOCK_SIZE > br) break;
 			uint32_t lba = 150 + MSF2LBA(bcd2bin(sector_buffer[pos]), bcd2bin(sector_buffer[pos + 1]), bcd2bin(sector_buffer[pos + 2]));
 			psx_debugf("Testing lba from SBI: %d", lba);
 			for (int m = 0; m < 16; m++) if (libCryptSectors[m] == lba) mask |= (1 << (15 - m));
@@ -78,28 +77,30 @@ static uint16_t psx_libCryptMask(FIL* sbi_file)
 	return mask;
 }
 
-static void psx_read_sector(char* buffer, unsigned int lba)
+static void psx_read_sector(char *buffer, unsigned int lba)
 {
-	UINT br;
-	if (!toc.valid) {
-		memset(buffer, 0, 2352);
-		return;
+	if (toc.valid && lba < toc.end) {
+		int index = cue_gettrackbylba(lba);
+		if (index < toc.last) {
+			const cd_track_t *track = &toc.tracks[index];
+			if (lba >= track->start && track->sector_size == PSX_SECTOR_SIZE) {
+				FIL *file = cue_track_file(index);
+				if (file) {
+					FSIZE_t offset = (FSIZE_t)(lba - track->start) * PSX_SECTOR_SIZE + track->offset;
+					UINT bytes_read = 0;
+					DISKLED_ON
+					FRESULT result = f_lseek(file, offset);
+					if (result == FR_OK)
+						result = f_read(file, buffer, PSX_SECTOR_SIZE, &bytes_read);
+					DISKLED_OFF
+					if (result == FR_OK && bytes_read == PSX_SECTOR_SIZE)
+						return;
+				}
+			}
+		}
 	}
 
-	int index = cue_gettrackbylba(lba);
-	int offset = (lba - toc.tracks[index].start) * toc.tracks[index].sector_size + toc.tracks[index].offset;
-	//psx_debugf("read CD lba=%d, track=%d offset=%d (trackstart=%d tracoffset=%d tracksectorsize=%d)", lba, index, offset, toc.tracks[index].start, toc.tracks[index].offset, toc.tracks[index].sector_size);
-	FIL *f = cue_track_file(index);
-	if (toc.tracks[index].sector_size != 2352 || !f) {
-		// unsupported sector size by the core
-		memset(buffer, 0, 2352);
-	} else {
-		DISKLED_ON
-		f_lseek(f, offset);
-		f_read(f, buffer, 2352, &br);
-		DISKLED_OFF
-	}
-	return;
+	memset(buffer, 0, PSX_SECTOR_SIZE);
 }
 
 static void psx_send_cue_and_metadata(uint16_t libcrypt_mask, region_t region, int reset)
@@ -136,31 +137,30 @@ static void psx_send_cue_and_metadata(uint16_t libcrypt_mask, region_t region, i
 	data_io_file_tx_done();
 }
 
-static region_t psx_get_region()
+static region_t psx_get_region(void)
 {
-	int license_sector = 4;
-	psx_read_sector(sector_buffer, license_sector);
-	uint8_t* license_start = (uint8_t*)memmem(sector_buffer, 2352, "          Licensed  by          Sony Computer Entertainment ", 60);
-	if (license_start) {
-		const uint8_t* region_start = license_start + 60;
-		if (memcmp(region_start, "Amer  ica ", 10) == 0)
-			return US;
-		if (memcmp(region_start, "Inc.", 4) == 0)
-			return JP;
-		if (memcmp(region_start, "Euro pe", 7) == 0)
-			return EU;
-	}
+	static const char license[] = "          Licensed  by          Sony Computer Entertainment ";
+	enum { license_size = sizeof(license) - 1 };
+	psx_read_sector((char *)sector_buffer, 4);
 
+	for (unsigned int pos = 0; pos + license_size + 10 <= PSX_SECTOR_SIZE; pos++) {
+		if (memcmp(sector_buffer + pos, license, license_size) != 0)
+			continue;
+		const unsigned char *region = sector_buffer + pos + license_size;
+		if (memcmp(region, "Amer  ica ", 10) == 0) return US;
+		if (memcmp(region, "Inc.", 4) == 0) return JP;
+		if (memcmp(region, "Euro pe", 7) == 0) return EU;
+	}
 	return UNKNOWN;
 }
 
 void psx_mount_cd(const unsigned char *name)
 {
-	if (!toc.valid) return;
+	if (!name || !toc.valid) return;
 	region_t region = psx_get_region();
 	uint16_t libcrypt_mask = 0;
-	const char *fileExt = 0;
-	int len = strlen(name);
+	const unsigned char *fileExt = NULL;
+	int len = strlen((const char *)name);
 
 	while(len > 2) {
 		if (name[len-2] == '.') {
@@ -189,8 +189,8 @@ void psx_read_cd(uint8_t drive_index, unsigned int lba)
 {
 	user_io_sd_ack(drive_index);
 	if (lba>=150) lba-=150;
-	psx_read_sector(sector_buffer, lba);
+	psx_read_sector((char *)sector_buffer, lba);
 	spi_uio_cmd_cont(UIO_SECTOR_RD);
-	spi_write(sector_buffer, 2352);
+	spi_write((const char *)sector_buffer, PSX_SECTOR_SIZE);
 	DisableIO();
 }

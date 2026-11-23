@@ -18,7 +18,9 @@
 
 #ifdef CUE_MULTI_FILE
 #define CUE_MAX_FILES    100
+#ifndef CUE_NAME_POOL
 #define CUE_NAME_POOL    4096
+#endif
 #define CUE_MAX_IDX      4
 #endif
 
@@ -27,12 +29,16 @@ typedef struct
         int offset;
         int start;
         int end;
-        int type;
-        int sector_size;
+        unsigned char type;
 #ifdef CUE_MULTI_FILE
-        int file;
+        unsigned char file;
+#endif
+        unsigned short sector_size;
+#ifdef CUE_MULTI_FILE
+#if defined(HAVE_SATURN) || defined(CUE_PARSER_TEST)
         int indexes[CUE_MAX_IDX];
         int index_num;
+#endif
 #endif
 } cd_track_t;
 
@@ -47,8 +53,7 @@ typedef struct
 #endif
 #ifdef CUE_MULTI_FILE
         int files;
-        const char *file_name[CUE_MAX_FILES];
-        unsigned int file_size[CUE_MAX_FILES];
+        unsigned short file_name_offset[CUE_MAX_FILES];
         char name_pool[CUE_NAME_POOL];
 #endif
 } toc_t;

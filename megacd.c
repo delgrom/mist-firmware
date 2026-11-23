@@ -1,6 +1,6 @@
 // megacd.c
 //
-// MiST/SiDi128 virtual CD drive (CDD) for the MegaCD_SiDi128 core.
+// MiST/SiDi128 virtual CD drive (CDD) for cores supporting the Mega CD SPI protocol.
 
 #include <string.h>
 #include <stdio.h>
@@ -65,6 +65,11 @@
 #define CD_COMM_TRAY_OPEN		0x0D
 
 #define CD_SCAN_SPEED 30
+#define CD_RAW_SECTOR_SIZE 2352
+
+#ifndef TIMER_MS_SHIFT
+#define TIMER_MS_SHIFT 0
+#endif
 
 typedef struct
 {
@@ -114,35 +119,29 @@ static void SectorSend(void)
 	UINT br = 0;
 	int offset = (cdd.lba - t->start) * t->sector_size + t->offset;
 	FIL *f = cue_track_file(cdd.index);
-	int in_image = (offset >= 0) && f;
+	int in_image = f && offset >= 0 && (FSIZE_t)offset < f_size(f);
+	unsigned int header_size = 0;
 
 	DISKLED_ON
-	if (in_image) f_lseek(f, offset);
-
-	if (t->type) {
+	if (t->type && (t->sector_size < CD_RAW_SECTOR_SIZE || !in_image)) {
 		msf_t msf;
-		if (t->sector_size == 2048 || !in_image) {
-			memset(sector_buffer, 0xFF, 12);
-			sector_buffer[0] = sector_buffer[11] = 0x00;
-			LBA2MSF(cdd.lba + 150, &msf);
-			sector_buffer[12] = bin2bcd(msf.m);
-			sector_buffer[13] = bin2bcd(msf.s);
-			sector_buffer[14] = bin2bcd(msf.f);
-			sector_buffer[15] = 0x01;
-			memset(sector_buffer + 16, 0, 2352 - 16);
-			if (in_image) f_read(f, sector_buffer + 16, 2048, &br);
-		} else {
-			f_read(f, sector_buffer, 2352, &br);
-		}
-		DISKLED_OFF
-		SendBuffer(CD_DATA_SEND, 2352);
-	} else {
-		if (cdd.lba >= t->start) cdd.isData = 0;
-		if (in_image) f_read(f, sector_buffer, 2352, &br);
-		else memset(sector_buffer, 0, 2352);
-		DISKLED_OFF
-		SendBuffer(CD_AUDIO_SEND, 2352);
+		memset(sector_buffer + 1, 0xFF, 10);
+		sector_buffer[0] = sector_buffer[11] = 0;
+		LBA2MSF(cdd.lba + 150, &msf);
+		sector_buffer[12] = bin2bcd(msf.m);
+		sector_buffer[13] = bin2bcd(msf.s);
+		sector_buffer[14] = bin2bcd(msf.f);
+		sector_buffer[15] = t->type;
+		header_size = 16;
 	}
+
+	if (in_image && (f_tell(f) == (FSIZE_t)offset || f_lseek(f, offset) == FR_OK))
+		f_read(f, sector_buffer + header_size, t->sector_size, &br);
+	memset(sector_buffer + header_size + br, 0, CD_RAW_SECTOR_SIZE - header_size - br);
+	DISKLED_OFF
+
+	if (!t->type && cdd.lba >= t->start) cdd.isData = 0;
+	SendBuffer(t->type ? CD_DATA_SEND : CD_AUDIO_SEND, CD_RAW_SECTOR_SIZE);
 }
 
 
@@ -155,7 +154,7 @@ static void SeekToLBA(int lba, int play)
 
 	cdd.lba = lba;
 
-	while ((toc.tracks[index].end <= lba) && (index < toc.last)) index++;
+	while (index < toc.last && toc.tracks[index].end <= lba) index++;
 	cdd.index = index;
 
 	SeekFile();
@@ -244,6 +243,11 @@ static void megacd_update(void)
 	}
 	else if (cdd.status == CD_STAT_SCAN)
 	{
+		if (cdd.index >= toc.last) {
+			cdd.status = CD_STAT_END;
+			return;
+		}
+
 		cdd.lba += cdd.scanOffset;
 
 		if (cdd.lba >= toc.tracks[cdd.index].end)
@@ -342,7 +346,7 @@ static void megacd_command(void)
 				SetStatMSF(cdd.lba + 150);
 				cdd.stat[8] = CurType() ? 0x04 : 0x00;
 			} else if (cdd.stat[1] == 0x01) {
-				SetStatMSF(abs(cdd.lba - toc.tracks[cdd.index].start));
+				SetStatMSF(cdd.index < toc.last ? abs(cdd.lba - toc.tracks[cdd.index].start) : 0);
 				cdd.stat[8] = CurType() ? 0x04 : 0x00;
 			} else if (cdd.stat[1] == 0x02) {
 				cdd.stat[2] = (cdd.index < toc.last) ? bin2bcd(cdd.index + 1) >> 4 : 0xA;
@@ -371,7 +375,7 @@ static void megacd_command(void)
 		case 1:
 			cdd.stat[0] = cdd.status;
 			cdd.stat[1] = 0x1;
-			SetStatMSF(abs(cdd.lba - toc.tracks[cdd.index].start));
+			SetStatMSF(cdd.index < toc.last ? abs(cdd.lba - toc.tracks[cdd.index].start) : 0);
 			cdd.stat[8] = CurType() << 2;
 			break;
 
@@ -528,15 +532,13 @@ static void megacd_check_mount(void)
 	user_io_8bit_set_status(0, 1);
 }
 
-static unsigned long tick_base = 0;
+static uint32_t tick_base = 0;
 static unsigned long tick_n = 0;
 static unsigned long audio_timer = 0;
 static char tick_started = 0;
 
 static int megacd_tick_due(void)
 {
-	unsigned long now = GetTimer(0);
-
 	if (!cdd.isData && cdd.status == CD_STAT_PLAY && cdd.latency == 0) {
 		tick_started = 0;
 		if (audio_timer && !CheckTimer(audio_timer)) return 0;
@@ -544,21 +546,23 @@ static int megacd_tick_due(void)
 		return 1;
 	}
 
+	uint32_t now = GetTimer(0);
 	if (!tick_started) {
 		tick_started = 1;
 		tick_base = now;
 		tick_n = 0;
 	}
 
-	unsigned long due = tick_base + (tick_n * 40) / 3;
-	if ((long)(now - due) < 0) return 0;
-	if ((long)(now - due) > 100) {
+	uint32_t due = tick_base + (((tick_n * 40) / 3) << TIMER_MS_SHIFT);
+	int32_t late = (int32_t)(now - due);
+	if (late < 0) return 0;
+	if (late > (100L << TIMER_MS_SHIFT)) {
 		tick_base = now;
 		tick_n = 0;
 	}
 	tick_n++;
 	if (tick_n >= 75 * 60) {
-		tick_base += (tick_n * 40) / 3;
+		tick_base += ((tick_n * 40) / 3) << TIMER_MS_SHIFT;
 		tick_n = 0;
 	}
 	return 1;
@@ -601,10 +605,17 @@ static const unsigned char bram_format_tail[64] = {
 void megacd_image_selected(const char *name)
 {
 	static char savname[256];
-	static FIL f;
+	FIL f;
 	UINT bw;
 
+	// Polling must notice a replacement even when both discs are valid.
+	cdd.loaded = 0;
+	tick_started = 0;
+	audio_timer = 0;
+	megacd_reset();
 	if (!name || !*name) {
+		cdd.status = CD_STAT_NO_DISC;
+		cdd.stat[0] = CD_STAT_NO_DISC;
 		user_io_file_mount(NULL, 0);
 		return;
 	}
@@ -619,13 +630,20 @@ void megacd_image_selected(const char *name)
 	if (f_open(&f, savname, FA_CREATE_NEW | FA_WRITE) == FR_OK) {
 		// new save file: 8 KB, empty and formatted
 		memset(sector_buffer, 0, 512);
-		for (int blk = 0; blk < 16; blk++) {
+		int blk;
+		for (blk = 0; blk < 16; blk++) {
 			if (blk == 15) memcpy(sector_buffer + 512 - 64, bram_format_tail, 64);
-			f_write(&f, sector_buffer, 512, &bw);
+			if (f_write(&f, sector_buffer, 512, &bw) != FR_OK || bw != 512)
+				break;
 		}
-		f_close(&f);
+		if (f_close(&f) != FR_OK || blk != 16) {
+			f_unlink(savname);
+			user_io_file_mount(NULL, 0);
+			return;
+		}
 		megacd_debugf("created %s", savname);
 	}
 
+	if (user_io_is_mounted(0)) user_io_file_mount(NULL, 0);
 	user_io_file_mount((const unsigned char*)savname, 0);
 }

@@ -109,6 +109,7 @@ unsigned char USART_Read(void);
 
 unsigned long CheckButton(void);
 void Timer_Init(void);
+#define TIMER_MS_SHIFT 20
 unsigned long GetTimer(unsigned long offset);
 unsigned long CheckTimer(unsigned long t);
 void WaitTimer(unsigned long time);

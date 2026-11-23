@@ -115,8 +115,9 @@ FIL *cue_track_file(int track) {
 
   int i = cue_aux ? slot_lru : 0;
   if (slot_file[i] >= 0) { f_close(&slot[i]->file); slot_file[i] = -1; }
-  if (open_in_cue_dir(slot[i], toc.file_name[fi]) != FR_OK) {
-    iprintf("Cannot open %s\n", toc.file_name[fi]);
+  const char *name = toc.name_pool + toc.file_name_offset[fi];
+  if (open_in_cue_dir(slot[i], name) != FR_OK) {
+    iprintf("Cannot open %s\n", name);
     return NULL;
   }
   IDXIndex(slot[i]);
@@ -228,6 +229,7 @@ char cue_parse(const char *filename, IDXFile *image)
   char first_in_file = 0;
 #ifdef CUE_MULTI_FILE
   int cur_file = -1, pool_used = 0;
+  unsigned int file_size = 0;
 #endif
 
 #if defined(CUE_MULTI_FILE) && !defined(CUE_PARSER_TEST)
@@ -259,8 +261,7 @@ char cue_parse(const char *filename, IDXFile *image)
       toc.tracks[0].start = 0;
 #ifdef CUE_MULTI_FILE
       strncpy(toc.name_pool, filename, CUE_NAME_POOL - 1);
-      toc.file_name[0] = toc.name_pool;
-      toc.file_size[0] = f_size(&toc.file->file);
+      file_size = f_size(&toc.file->file);
       toc.files = 1;
       slot_file[0] = 0;
       cue_cdir = fs.cdir;
@@ -331,7 +332,12 @@ char cue_parse(const char *filename, IDXFile *image)
                 }
                 if (track > 0) {
                   cd_track_t *p = &toc.tracks[track - 1];
-                  if (!p->end) p->end = p->start + ((int)toc.file_size[cur_file] - p->offset) / p->sector_size;
+                  if (p->file != cur_file || !p->sector_size ||
+                      p->offset < 0 || (unsigned int)p->offset > file_size) {
+                    error = CUE_RES_INVALID;
+                    break;
+                  }
+                  if (!p->end) p->end = p->start + (file_size - p->offset) / p->sector_size;
                   file_base = p->end;
                 }
               #ifdef CUE_PARSER_TEST
@@ -352,8 +358,8 @@ char cue_parse(const char *filename, IDXFile *image)
                   error = CUE_RES_BINERR;
                 } else {
                   strcpy(toc.name_pool + pool_used, word);
-                  toc.file_name[toc.files] = toc.name_pool + pool_used;
-                  toc.file_size[toc.files] = size;
+                  toc.file_name_offset[toc.files] = pool_used;
+                  file_size = size;
                   pool_used += n + 1;
                   cur_file = toc.files++;
                   first_in_file = 1;
@@ -387,7 +393,7 @@ char cue_parse(const char *filename, IDXFile *image)
             if (submode == 0) {
               x = strtol(word, 0, 10);
               cue_parser_debugf("Trackno: %d -> %d (%s)", track, x, word);
-              if (!x || x > 99 || x != (track + 1)) error = CUE_RES_INVALID; else track = x;
+              if (!bin_valid || !x || x > 99 || x != (track + 1)) error = CUE_RES_INVALID; else track = x;
 #ifdef CUE_MULTI_FILE
               if (!error) toc.tracks[track - 1].file = cur_file;
 #else
@@ -453,7 +459,7 @@ char cue_parse(const char *filename, IDXFile *image)
                   }
                   lastindex1 = lba;
                 }
-#ifdef CUE_MULTI_FILE
+#if defined(CUE_MULTI_FILE) && (defined(HAVE_SATURN) || defined(CUE_PARSER_TEST))
                 if (!error) {
                   cd_track_t *t = &toc.tracks[track - 1];
                   if (index >= 2 && index < CUE_MAX_IDX) t->indexes[index] = file_base + lba + 150 + pregap - t->start;
@@ -482,17 +488,27 @@ char cue_parse(const char *filename, IDXFile *image)
 
   if (!bin_valid)
     error = CUE_RES_BINERR;
+  else if (!error && track == 0)
+    error = CUE_RES_INVALID;
+#ifdef CUE_MULTI_FILE
+  if (!error) {
+    cd_track_t *last = &toc.tracks[track - 1];
+    if ((cur_file >= 0 && last->file != cur_file) || !last->sector_size ||
+        last->offset < 0 || (unsigned int)last->offset > file_size)
+      error = CUE_RES_INVALID;
+  }
+#endif
   #ifndef CUE_PARSER_TEST
-  else if (error) {
+  if (error) {
   #ifdef CUE_MULTI_FILE
     cue_close();
   #else
-    f_close(&toc.file->file);
+    if (bin_valid) f_close(&toc.file->file);
   #endif
   } else {
     IDXIndex(toc.file);
   #ifdef CUE_MULTI_FILE
-    unsigned int last_size = track > 0 ? toc.file_size[toc.tracks[track - 1].file] : 0;
+    unsigned int last_size = file_size;
   #else
     unsigned int last_size = f_size(&toc.file->file);
   #endif
@@ -502,12 +518,11 @@ char cue_parse(const char *filename, IDXFile *image)
     }
   }
   #elif defined(CUE_MULTI_FILE)
-  else if (!error && track > 0) {
-    tracklen = ((int)toc.file_size[toc.tracks[track - 1].file] - toc.tracks[track - 1].offset) / toc.tracks[track - 1].sector_size;
+  if (!error) {
+    tracklen = (file_size - toc.tracks[track - 1].offset) / toc.tracks[track - 1].sector_size;
     toc.tracks[track - 1].end = toc.tracks[track - 1].start + tracklen;
   }
   #endif
-  if (!error && track == 0) error = CUE_RES_INVALID;
   if (error) {
     toc.last = 0;
   } else {

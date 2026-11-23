@@ -146,6 +146,10 @@ char user_io_osd_is_visible() {
 }
 
 void user_io_reset() {
+#ifdef HAVE_MEGACD
+	if (toc.valid && (core_type == CORE_TYPE_8BIT) && (core_features & FEAT_MEGACD))
+		cue_close();
+#endif
 	// no sd card image selected, SD card accesses will go directly
 	// to the card (first slot, and only until the first unmount)
 	umounted = 0;
@@ -817,6 +821,21 @@ char user_io_cue_mount(const unsigned char *name, unsigned char index) {
 	if ((core_type == CORE_TYPE_8BIT) && (core_features & FEAT_SATURN))
 		return saturn_cue_mount((const char*)name);
 #endif
+#ifdef HAVE_MEGACD
+	char megacd = (core_type == CORE_TYPE_8BIT) && (core_features & FEAT_MEGACD);
+	if (megacd) {
+		if (toc.valid) cue_close();
+		// Slot 0 belongs to the Mega CD backup RAM.
+		if (!index) index = 3;
+	}
+#endif
+#ifdef HAVE_PSX
+	char psx = (core_type == CORE_TYPE_8BIT) && (core_features & FEAT_PSX);
+	if (psx) {
+		if (toc.valid) cue_close();
+		index = 1;
+	}
+#endif
 	toc.valid = 0;
 	if (name) {
 #ifdef CUE_MULTI_FILE
@@ -827,7 +846,16 @@ char user_io_cue_mount(const unsigned char *name, unsigned char index) {
 		res = cue_parse(name, &sd_image[index]);
 	}
 #ifdef HAVE_PSX
-	if (core_features & FEAT_PSX) psx_mount_cd(name);
+	if (psx && toc.valid) {
+		for (int track = 0; track < toc.last; track++) {
+			if (toc.tracks[track].sector_size == 2352) continue;
+			cue_close();
+			toc.valid = 0;
+			res = CUE_RES_UNS;
+			break;
+		}
+		if (toc.valid) psx_mount_cd(name);
+	}
 #endif
 	// send mounted image size first then notify about mounting
 	EnableIO();
@@ -844,7 +872,7 @@ char user_io_cue_mount(const unsigned char *name, unsigned char index) {
 
 #ifdef HAVE_MEGACD
 	// Mega CD: mount <image>.sav in slot 0 for the backup RAM
-	if((core_type == CORE_TYPE_8BIT) && (core_features & FEAT_MEGACD))
+	if (megacd)
 		megacd_image_selected((name && toc.valid) ? (const char*)name : NULL);
 #endif
 	return res;
