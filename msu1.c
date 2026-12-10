@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include <stdio.h>
+#include <string.h>
+
+#include "fat_compat.h"
+#include "msu1.h"
+#include "spi.h"
+#include "user_io.h"
+
+// SS2 commands, shared with neptunoplus_smu1/msu1_audio_stream.sv.
+enum { MSU_STATUS = 0x70, MSU_CONTROL, MSU_PCM };
+enum { DISABLE, ENABLE, BEGIN_TRACK, READY, MISSING, END_TRACK, CONTINUE_TRACK };
+enum { TRACK_REQUEST = 1, REPEAT = 2, STREAM_OPEN = 4, FINISHED = 8 };
+
+#define PCM_CHUNK 1024
+#define PCM_PREFILL 4096
+#define PATH_SUFFIX 11 // "-65535.pcm" and NUL
+
+static FIL pcm;
+static char path[512];
+static char *suffix;
+static FSIZE_t loop_offset;
+static unsigned long poll_timer;
+static uint16_t track;
+static char pcm_open, end_sent;
+
+static void control(uint8_t command, uint16_t number)
+{
+	EnableFpga();
+	SPI(MSU_CONTROL);
+	SPI(command);
+	spi16le(number);
+	DisableFpga();
+}
+
+static uint16_t read16(void)
+{
+	uint16_t value = SPI(0);
+	return value | ((uint16_t)SPI(0) << 8);
+}
+
+static uint32_t read32le(const uint8_t *bytes)
+{
+	return (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8) |
+	       ((uint32_t)bytes[2] << 16) | ((uint32_t)bytes[3] << 24);
+}
+
+static void close_pcm(void)
+{
+	if (pcm_open) f_close(&pcm);
+	pcm_open = end_sent = 0;
+}
+
+void msu1_reset(void)
+{
+	close_pcm();
+	suffix = NULL;
+}
+
+void msu1_select_rom(const char *name)
+{
+	FILINFO info;
+
+	msu1_reset();
+	if (!name || !*name) {
+		control(DISABLE, 0);
+		return;
+	}
+
+	// Store an absolute path because the OSD can change FatFs' current directory.
+	// Boot ROMs can already have an absolute path.
+	if (name[0] == '/' || name[1] == ':') {
+		path[0] = 0;
+	} else if (f_getcwd(path, sizeof(path)) != FR_OK) {
+		control(DISABLE, 0);
+		return;
+	}
+	size_t dir = strlen(path);
+	if (dir && path[dir - 1] != '/') path[dir++] = '/';
+	const char *extension = strrchr(name, '.');
+	size_t stem = extension ? (size_t)(extension - name) : strlen(name);
+	if (dir + stem + PATH_SUFFIX > sizeof(path)) {
+		control(DISABLE, 0);
+		return;
+	}
+	memcpy(path + dir, name, stem);
+	char *base_end = path + dir + stem;
+	strcpy(base_end, ".msu");
+	if (f_stat(path, &info) == FR_OK && !(info.fattrib & AM_DIR)) suffix = base_end;
+	control(suffix ? ENABLE : DISABLE, 0);
+	poll_timer = GetTimer(0);
+}
+
+static char open_pcm(uint16_t number)
+{
+	UINT count;
+	uint8_t header[8];
+
+	close_pcm();
+	sprintf(suffix, "-%u.pcm", (unsigned)number);
+	if (f_open(&pcm, path, FA_READ) != FR_OK) return 0;
+	pcm_open = 1;
+	if (f_read(&pcm, header, sizeof(header), &count) != FR_OK ||
+	    count != sizeof(header) || memcmp(header, "MSU1", 4) ||
+	    f_size(&pcm) < 12 || (f_size(&pcm) & 3)) {
+		close_pcm();
+		return 0;
+	}
+
+	uint32_t loop_sample = read32le(header + 4);
+	loop_offset = loop_sample < (f_size(&pcm) - 8) / 4 ?
+	              (FSIZE_t)8 + (FSIZE_t)loop_sample * 4 : 8;
+	return 1;
+}
+
+static char fill_pcm(unsigned bytes, char repeat)
+{
+	UINT filled = 0;
+	UINT loop_start = bytes;
+
+	while (filled < bytes) {
+		if (f_tell(&pcm) == f_size(&pcm)) {
+			if (!repeat) break;
+			// A complete short loop is already in RAM. Reuse it for the
+			// rest of the block without repeatedly seeking on the SD card.
+			if (loop_start < filled) {
+				UINT loop_bytes = filled - loop_start;
+				UINT copies = (bytes - filled) / loop_bytes;
+				while (copies--) {
+					memcpy(sector_buffer + filled, sector_buffer + loop_start, loop_bytes);
+					filled += loop_bytes;
+				}
+				if (filled == bytes) break;
+			}
+			if (f_lseek(&pcm, loop_offset) != FR_OK) return 0;
+			loop_start = filled;
+		}
+
+		UINT count;
+		if (f_read(&pcm, sector_buffer + filled, bytes - filled, &count) != FR_OK ||
+		    !count || (count & 3))
+			return 0;
+		filled += count;
+	}
+	if (filled) {
+		EnableFpga();
+		SPI(MSU_PCM);
+		spi_write((const char *)sector_buffer, filled);
+		DisableFpga();
+	}
+	if (f_tell(&pcm) == f_size(&pcm) && !repeat) {
+		control(END_TRACK, track);
+		end_sent = 1;
+	}
+	return 1;
+}
+
+void msu1_poll(void)
+{
+	if (!suffix || !CheckTimer(poll_timer)) return;
+	poll_timer = GetTimer(1);
+
+	EnableFpga();
+	SPI(MSU_STATUS);
+	SPI(0); // Allow the FPGA to latch a status snapshot.
+	uint8_t flags = SPI(0);
+	uint16_t number = read16();
+	uint16_t free_samples = read16();
+	DisableFpga();
+
+	if (flags & TRACK_REQUEST) {
+		track = number;
+		control(BEGIN_TRACK, track);
+		if (open_pcm(track) && fill_pcm(PCM_PREFILL, 0)) {
+			control(READY, track);
+		} else {
+			close_pcm();
+			control(MISSING, track);
+		}
+		return;
+	}
+	if (!(flags & STREAM_OPEN) || track != number) {
+		close_pcm();
+		return;
+	}
+	if (!pcm_open) return;
+
+	if (end_sent) {
+		if (flags & FINISHED) {
+			if (f_lseek(&pcm, 8) != FR_OK) goto read_error;
+		} else if (!(flags & REPEAT)) {
+			return;
+		}
+		control(CONTINUE_TRACK, track);
+		end_sent = 0;
+	}
+
+	// Always request whole stereo frames. The consumer can only free more
+	// space between this snapshot and the write.
+	unsigned bytes = free_samples * 4u;
+	if (bytes >= PCM_CHUNK && !fill_pcm(PCM_CHUNK, !!(flags & REPEAT)))
+		goto read_error;
+	return;
+
+read_error:
+	close_pcm();
+	control(MISSING, track);
+}
