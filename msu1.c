@@ -8,15 +8,26 @@
 #include "user_io.h"
 
 // SS2 commands, shared with neptunoplus_smu1/msu1_audio_stream.sv.
-enum { MSU_STATUS = 0x70, MSU_CONTROL, MSU_PCM };
-enum { DISABLE, ENABLE, BEGIN_TRACK, READY, MISSING, END_TRACK, CONTINUE_TRACK };
+enum { MSU_STATUS = 0x70, MSU_CONTROL, MSU_PCM, MSU_DATA = 0x74 };
+enum { DISABLE, ENABLE, BEGIN_TRACK, READY, MISSING, END_TRACK, CONTINUE_TRACK,
+       ENABLE_VIDEO, DATA_BEGIN, DATA_READY, DATA_EOF, DATA_DIRECT_ON, DATA_DIRECT_OFF };
 enum { TRACK_REQUEST = 1, REPEAT = 2, STREAM_OPEN = 4, FINISHED = 8 };
 
+enum { DATA_ACTIVE = 1, DATA_WAITING = 2, DATA_AT_EOF = 4 };
+
+#define DATA_CHUNK 4096
+#define DATA_PREFILL 12288
+#define DATA_CAPACITY 16384
 #define PCM_CHUNK 1024
 #define PCM_PREFILL 4096
 #define PATH_SUFFIX 11 // "-65535.pcm" and NUL
 
-static FIL pcm;
+extern char rom_direct_upload;
+
+static FIL pcm, data_file;
+static char data_open, data_started;
+static uint16_t data_generation;
+static uint8_t data_failed;
 static char path[512];
 static char *suffix;
 static FSIZE_t loop_offset;
@@ -54,6 +65,8 @@ static void close_pcm(void)
 void msu1_reset(void)
 {
 	close_pcm();
+	if (data_open) f_close(&data_file);
+	data_open = data_started = 0;
 	suffix = NULL;
 }
 
@@ -87,7 +100,9 @@ void msu1_select_rom(const char *name)
 	char *base_end = path + dir + stem;
 	strcpy(base_end, ".msu");
 	if (f_stat(path, &info) == FR_OK && !(info.fattrib & AM_DIR)) suffix = base_end;
-	control(suffix ? ENABLE : DISABLE, 0);
+	if (suffix && info.fsize && (user_io_get_core_features() & FEAT_SNES_MSU1_DATA))
+		data_open = f_open(&data_file, path, FA_READ) == FR_OK;
+	control(data_open ? ENABLE_VIDEO : suffix ? ENABLE : DISABLE, 0);
 	poll_timer = GetTimer(0);
 }
 
@@ -155,19 +170,8 @@ static char fill_pcm(unsigned bytes, char repeat)
 	return 1;
 }
 
-void msu1_poll(void)
+static void poll_audio(uint8_t flags, uint16_t number, uint16_t free_samples)
 {
-	if (!suffix || !CheckTimer(poll_timer)) return;
-	poll_timer = GetTimer(1);
-
-	EnableFpga();
-	SPI(MSU_STATUS);
-	SPI(0); // Allow the FPGA to latch a status snapshot.
-	uint8_t flags = SPI(0);
-	uint16_t number = read16();
-	uint16_t free_samples = read16();
-	DisableFpga();
-
 	if (flags & TRACK_REQUEST) {
 		track = number;
 		control(BEGIN_TRACK, track);
@@ -205,4 +209,91 @@ void msu1_poll(void)
 read_error:
 	close_pcm();
 	control(MISSING, track);
+}
+
+
+static void poll_data(uint8_t flags, uint16_t generation, uint32_t address,
+                      uint16_t free_bytes)
+{
+	if (!(flags & DATA_ACTIVE)) {
+		data_started = 0;
+		return;
+	}
+	if (flags & DATA_AT_EOF) return;
+
+	if (!data_started || generation != data_generation) {
+		data_generation = generation;
+		data_started = 1;
+		data_failed = 0;
+		control(DATA_BEGIN, generation);
+		if (f_lseek(&data_file, address) != FR_OK || f_tell(&data_file) != address)
+			goto finish;
+	}
+	if (data_failed) return;
+
+	FSIZE_t remain = f_size(&data_file) - f_tell(&data_file);
+	if (!remain) goto finish;
+
+	// Use SS4 for aligned sectors on the SD card, and DMA via SS2 for
+	// unaligned ends and storage devices without the direct SD wiring.
+	unsigned bytes = free_bytes < DATA_CHUNK ? free_bytes : DATA_CHUNK;
+	unsigned in_sector = f_tell(&data_file) & 511;
+	if (bytes > remain) bytes = (unsigned)remain;
+	if (!(flags & DATA_WAITING) && bytes < DATA_CHUNK && remain > bytes) return;
+	if (!bytes) return;
+
+	UINT count;
+	FRESULT result;
+	if (!in_sector && bytes >= 512 && rom_direct_upload && fat_uses_mmc()) {
+		bytes &= ~511u;
+		control(DATA_DIRECT_ON, generation);
+		result = f_read(&data_file, NULL, bytes, &count);
+		control(DATA_DIRECT_OFF, generation);
+	} else {
+		if (in_sector && bytes > 512 - in_sector) bytes = 512 - in_sector;
+		result = f_read(&data_file, sector_buffer, bytes, &count);
+		if (result == FR_OK && count == bytes) {
+			EnableFpga();
+			SPI(MSU_DATA);
+			spi_write((const char *)sector_buffer, count);
+			DisableFpga();
+		}
+	}
+	if (result != FR_OK || count != bytes || f_tell(&data_file) == f_size(&data_file))
+		goto finish;
+	if ((flags & DATA_WAITING) && DATA_CAPACITY - free_bytes + bytes >= DATA_PREFILL)
+		control(DATA_READY, generation);
+	return;
+
+finish:
+	data_failed = 1;
+	control(DATA_EOF, generation);
+}
+
+void msu1_poll(void)
+{
+	if (!suffix || (!data_open && !CheckTimer(poll_timer))) return;
+	poll_timer = GetTimer(1);
+
+	EnableFpga();
+	SPI(MSU_STATUS);
+	SPI(0); // Allow the FPGA to latch a status snapshot.
+	uint8_t flags = SPI(0);
+	uint16_t number = read16();
+	uint16_t free_samples = read16();
+	uint8_t data_flags = 0;
+	uint16_t generation = 0, free_bytes = 0;
+	uint32_t address = 0;
+	if (data_open) {
+		data_flags = SPI(0);
+		generation = read16();
+		address = read16();
+		address |= (uint32_t)read16() << 16;
+		free_bytes = read16();
+	}
+	DisableFpga();
+
+	// Refill PCM first so video reads leave at least one audio block queued.
+	poll_audio(flags, number, free_samples);
+	if (data_open) poll_data(data_flags, generation, address, free_bytes);
 }
