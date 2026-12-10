@@ -110,6 +110,7 @@
 #define FEAT_SATURN     0x20000 // Saturn virtual CD drive (saturn.c)
 #define FEAT_3DO        0x40000 // 3DO virtual CD drive (p3do.c)
 #define FEAT_SNES_MSU1  0x80000 // SNES MSU-1 audio streaming
+#define FEAT_SNES_MSU1_DATA 0x100000 // SNES MSU-1 data streaming
 
 #define JOY_RIGHT       0x01
 #define JOY_LEFT        0x02

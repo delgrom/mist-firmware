@@ -114,7 +114,7 @@ DRESULT disk_read (
 	int result;
 
 	//iprintf("disk_read: %d LBA: %d count: %d\n", pdrv, sector, count);
-	if(enable_cache && cache_sector != -1 && sector >= cache_sector && (sector + count - 1) <= (cache_sector + SECTOR_BUFFER_SIZE/512 - 1)) {
+	if(buff && enable_cache && cache_sector != -1 && sector >= cache_sector && (sector + count - 1) <= (cache_sector + SECTOR_BUFFER_SIZE/512 - 1)) {
 		memcpy(buff, &sector_buffer[512*(sector-cache_sector)], count*512);
 		return RES_OK;
 	}
@@ -122,7 +122,7 @@ DRESULT disk_read (
 //	switch (pdrv) {
 	switch (fat_device) {
 	case DEV_MMC :
-		if(enable_cache && sector >= database) {
+		if(buff && enable_cache && sector >= database) {
 			result = MMC_ReadMultiple(sector, sector_buffer, SECTOR_BUFFER_SIZE/512);
 			memcpy(buff, sector_buffer, count*512);
 			cache_sector = sector;
