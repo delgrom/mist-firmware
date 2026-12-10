@@ -22,6 +22,10 @@
 #include "data_io.h"
 #include "menu.h"
 #include "debug.h"
+#ifdef HAVE_SNES_MSU1
+#include "msu1.h"
+#include "user_io.h"
+#endif
 
 enum HeaderField {
 	CartName = 0x00,
@@ -172,6 +176,9 @@ static void snes_handlerom(FIL *file, int index, const char *name, const char *e
 	iprintf("SNES: open %s\n", name);
 
 	char ext_idx = snes_getromtype(file);
+#ifdef HAVE_SNES_MSU1
+	if (user_io_get_core_features() & FEAT_SNES_MSU1) msu1_select_rom(name);
+#endif
 	data_io_file_tx(file, ext_idx << 6 | (index & 0x3f), ext);
 	f_close(file);
 	CloseMenu();

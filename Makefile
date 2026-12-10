@@ -17,7 +17,7 @@ SRC += usb/rtc.c usb/rtc/i2c-tiny.c usb/rtc/i2c-mcp2221.c usb/rtc/pcf85263.c usb
 SRC += fat_compat.c
 SRC += FatFs/diskio.c FatFs/ff.c FatFs/ffunicode.c
 # SRC += usb/storage.c
-SRC += cdc_control.c storage_control.c
+SRC += cdc_control.c storage_control.c msu1.c
 
 OBJ = $(SRC:.c=.o)
 DEP = $(SRC:.c=.d)
@@ -27,13 +27,14 @@ LIBDIR   =
 
 # Commandline options for each tool.
 # for ESA11 add -DEMIST
-DFLAGS  = -I. -Iusb -Iarch/ -Ihw/AT91SAM -DMIST -DCONFIG_ARCH_ARMV4TE -DCONFIG_ARCH_ARM -DUSB_STORAGE -DHAVE_MEGACD -DHAVE_PSX -DCUE_MULTI_FILE -DCUE_NAME_POOL=2048
+DFLAGS  = -I. -Iusb -Iarch/ -Ihw/AT91SAM -DMIST -DCONFIG_ARCH_ARMV4TE -DCONFIG_ARCH_ARM -DUSB_STORAGE -DHAVE_MEGACD -DHAVE_PSX -DCUE_MULTI_FILE -DCUE_NAME_POOL=2048 -DHAVE_SNES_MSU1
 CFLAGS  = $(DFLAGS) -c -march=armv4t -mtune=arm7tdmi -mthumb -fno-common -O2 --std=gnu99 -fsigned-char -DVDATE=\"`date +"%y%m%d"`\"
 CFLAGS-firmware.o += -marm
 # Leave flash headroom for both CD readers. Keep the transfer paths at -O2.
 CFLAGS-menu.o += -Os
 CFLAGS-menu-8bit.o += -Os
 CFLAGS-psx.o += -Os
+CFLAGS-msu1.o += -Os
 CFLAGS += $(CFLAGS-$@)
 AFLAGS  = -ahls -mapcs-32
 LFLAGS  = -mthumb -nostartfiles -Wl,-Map,$(PRJ).map -T$(LINKMAP) $(LIBDIR)

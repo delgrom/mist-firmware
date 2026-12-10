@@ -7,6 +7,9 @@
 #include "state.h"
 #include "user_io.h"
 #include "data_io.h"
+#ifdef HAVE_SNES_MSU1
+#include "msu1.h"
+#endif
 #include "archie.h"
 #include "pcecd.h"
 #include "neocd.h"
@@ -146,6 +149,9 @@ char user_io_osd_is_visible() {
 }
 
 void user_io_reset() {
+#ifdef HAVE_SNES_MSU1
+	msu1_reset();
+#endif
 #ifdef HAVE_MEGACD
 	if (toc.valid && (core_type == CORE_TYPE_8BIT) && (core_features & FEAT_MEGACD))
 		cue_close();
@@ -430,6 +436,9 @@ void user_io_init_core() {
 				if (!user_io_create_config_name(s, ext, rom_dirs[root])) {
 					iprintf("Looking for %s\n", s);
 					if (f_open(&file, s, FA_READ) == FR_OK) {
+#ifdef HAVE_SNES_MSU1
+						if (!i && (core_features & FEAT_SNES_MSU1)) msu1_select_rom(s);
+#endif
 						data_io_file_tx(&file, i, ext);
 						f_close(&file);
 						break;
@@ -1700,6 +1709,11 @@ void user_io_poll() {
 #ifdef HAVE_MEGACD
 	if((core_type == CORE_TYPE_8BIT) && (core_features & FEAT_MEGACD))
 		megacd_poll();
+#endif
+
+#ifdef HAVE_SNES_MSU1
+	if (core_type == CORE_TYPE_8BIT && (core_features & FEAT_SNES_MSU1))
+		msu1_poll();
 #endif
 
 	// sd card emulation

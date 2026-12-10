@@ -160,7 +160,11 @@
 /  on character encoding. When LFN is not enabled, these options have no effect. */
 
 
+#ifdef HAVE_SNES_MSU1
+#define FF_FS_RPATH		2
+#else
 #define FF_FS_RPATH		1
+#endif
 /* This option configures support for relative path.
 /
 /   0: Disable relative path and remove related functions.
