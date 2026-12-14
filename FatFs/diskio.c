@@ -122,7 +122,7 @@ DRESULT disk_read (
 //	switch (pdrv) {
 	switch (fat_device) {
 	case DEV_MMC :
-#ifdef HAVE_SNES_MSU1
+#if defined(HAVE_SNES_MSU1) && !defined(RP2040)
 		if (!buff && mmc_msu_stream)
 			return MMC_ReadMSU(sector, count) ? RES_OK : RES_ERROR;
 #endif

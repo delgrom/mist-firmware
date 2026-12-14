@@ -300,12 +300,21 @@ static void poll_data(const struct msu_status *status)
 
 	UINT count;
 	FRESULT result;
-	if (!in_sector && bytes >= 512 && rom_direct_upload && fat_uses_mmc()) {
+	int direct = !in_sector && bytes >= 512 && rom_direct_upload && fat_uses_mmc();
+#ifdef RP2040
+	// RP2040 direct reads omit the SD CRC bytes needed by recovery.
+	direct = direct && !recovery;
+#endif
+	if (direct) {
 		bytes &= ~511u;
 		control(DATA_DIRECT_ON, generation);
+#ifndef RP2040
 		mmc_msu_stream = slow_sd ? 2 : 1;
+#endif
 		result = f_read(&data_file, NULL, bytes, &count);
+#ifndef RP2040
 		mmc_msu_stream = 0;
+#endif
 		control(DATA_DIRECT_OFF, generation);
 		if (recovery) {
 			struct msu_status captured;
@@ -331,7 +340,7 @@ static void poll_data(const struct msu_status *status)
 	}
 	if (result != FR_OK || count != bytes) {
 		// The old direct protocol can already have made partial bytes visible.
-		if (!recovery && !in_sector && rom_direct_upload && fat_uses_mmc()) {
+		if (!recovery && direct) {
 			control(DATA_EOF, generation);
 			return;
 		}
