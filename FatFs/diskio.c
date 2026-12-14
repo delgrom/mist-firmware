@@ -122,6 +122,10 @@ DRESULT disk_read (
 //	switch (pdrv) {
 	switch (fat_device) {
 	case DEV_MMC :
+#ifdef HAVE_SNES_MSU1
+		if (!buff && mmc_msu_stream)
+			return MMC_ReadMSU(sector, count) ? RES_OK : RES_ERROR;
+#endif
 		if(buff && enable_cache && sector >= database) {
 			result = MMC_ReadMultiple(sector, sector_buffer, SECTOR_BUFFER_SIZE/512);
 			memcpy(buff, sector_buffer, count*512);
