@@ -25,6 +25,9 @@
 #include "osd.h"
 #include "menu-8bit.h"
 #include "user_io.h"
+#ifdef HAVE_SNES_MSU1
+#include "msu1.h"
+#endif
 #include "data_io.h"
 #include "hdd.h"
 #include "fat_compat.h"
@@ -268,6 +271,12 @@ static char GetMenuItem_8bit(uint8_t idx, char action, menu_item_t *item) {
 
 	// check for 'V'ersion strings
 	if(p && (p[0] == 'V')) {
+#ifdef HAVE_SNES_MSU1
+		if (action == MENU_ACT_GET && msu1_status_line(s)) {
+			item->item = s;
+			return 1;
+		}
+#endif
 		item->page = 0xff; // hide
 		return 1;
 	}

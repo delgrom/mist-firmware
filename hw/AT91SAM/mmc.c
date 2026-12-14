@@ -38,6 +38,9 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include "spi.h"
 
 #include "mmc.h"
+#ifdef HAVE_SNES_MSU1
+#include "fat_compat.h"
+#endif
 
 // variables
 static unsigned char crc;
@@ -385,6 +388,54 @@ unsigned char MMC_ReadMultiple(unsigned long lba, unsigned char *pReadBuffer, un
     return(1);
 }
 
+#ifdef HAVE_SNES_MSU1
+// Nonzero only around an MSU-1 f_read of aligned sectors to SS4.
+unsigned char mmc_msu_stream;
+
+unsigned char MMC_ReadMSU(unsigned long lba, unsigned long count)
+{
+    if (!MMC_CheckCard() || CardType == CARDTYPE_NONE) return 0;
+    if (CardType != CARDTYPE_SDHC) lba <<= 9;
+
+    const unsigned long normal_csr = AT91C_SPI_CSR[1];
+    if (mmc_msu_stream > 1 && (normal_csr & AT91C_SPI_SCBR) < (4u << 8))
+        AT91C_SPI_CSR[1] = (normal_csr & ~AT91C_SPI_SCBR) | (4u << 8);
+
+    EnableCard();
+    const unsigned char multi = count > 1;
+    unsigned char ok = MMC_Command(multi ? CMD18 : CMD17, lba) == 0;
+    if (ok) {
+        // Allow a delayed token, with one time budget for the burst.
+        const unsigned long deadline = GetTimer(30);
+        while (count--) {
+            unsigned char token;
+            do {
+                token = SPI(0xff);
+            } while (token == 0xff && !CheckTimer(deadline));
+            if (token != 0xfe) {
+                ok = 0;
+                break;
+            }
+
+            // Clock exactly one sector and its CRC. A further byte can
+            // consume the next sector's start token during CMD18.
+            EnableDMode();
+            spi_block_read(sector_buffer);
+            SPI(0xff);
+            SPI(0xff);
+            DisableDMode();
+        }
+        if (multi) {
+            MMC_CMD12();
+            if (!MMC_WaitBusy(12)) ok = 0;
+        }
+    }
+    DisableCard();
+    AT91C_SPI_CSR[1] = normal_csr;
+    return ok;
+}
+#endif
+
 static char MMC_SendDataBlock(const unsigned char *pWriteBuffer, unsigned char token)
 {
     // wait until not busy
@@ -501,7 +552,11 @@ RAMFUNC static unsigned char MMC_Command(unsigned char cmd, unsigned long arg)
     //    spi_n(0xff, 8);  // this is not flash save if not in ram
     // (wait for busy instead)
     //for(b=0;b<8;b++) SPI(0xff); 
-    if (!MMC_WaitBusy(1000)) {
+    unsigned long ready_timeout = 1000;
+#ifdef HAVE_SNES_MSU1
+    if (mmc_msu_stream) ready_timeout = 12;
+#endif
+    if (!MMC_WaitBusy(ready_timeout)) {
         return(0x80); // busy forever?
     }
     SPI(cmd);
