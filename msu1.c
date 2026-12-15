@@ -13,12 +13,15 @@ enum { MSU_STATUS = 0x70, MSU_CONTROL, MSU_PCM, MSU_DATA = 0x74 };
 enum { DISABLE, ENABLE, BEGIN_TRACK, READY, MISSING, END_TRACK, CONTINUE_TRACK,
        ENABLE_VIDEO, DATA_BEGIN, DATA_READY, DATA_EOF, DATA_DIRECT_ON, DATA_DIRECT_OFF,
        ENABLE_RECOVERY, DATA_COMMIT, DATA_ABORT, DATA_ERROR };
-enum { TRACK_REQUEST = 1, REPEAT = 2, STREAM_OPEN = 4, FINISHED = 8 };
+enum { TRACK_REQUEST = 1, REPEAT = 2, STREAM_OPEN = 4, FINISHED = 8,
+       PLAYING = 16, TRACK_MISSING = 32 };
 
 enum { DATA_ACTIVE = 1, DATA_WAITING = 2, DATA_AT_EOF = 4,
        DATA_CRC_ERROR = 8, DATA_IO_ERROR = 16 };
 
 #define DATA_CHUNK 4096
+#define SEEK_PREFILL 2048
+#define DATA_MAP_WORDS 128
 #define LEGACY_DATA_CAPACITY 16384
 #define DATA_ATTEMPTS 3
 #define PCM_CHUNK 1024
@@ -29,6 +32,14 @@ extern char rom_direct_upload;
 
 static FIL pcm, data_file;
 static char data_open, data_file_live, data_started, recovery, slow_sd;
+static char audio_diagnostics;
+static uint8_t audio_status;
+static uint16_t requested_track;
+#if FF_USE_FASTSEEK
+static DWORD data_linkmap[DATA_MAP_WORDS];
+static DWORD data_map_cluster;
+static FSIZE_t data_map_size;
+#endif
 static uint16_t data_generation, late_count, crc_errors, io_errors;
 static uint8_t data_attempt;
 static FSIZE_t data_offset;
@@ -73,7 +84,37 @@ void msu1_reset(void)
 	if (data_file_live) f_close(&data_file);
 	data_open = data_file_live = data_started = recovery = slow_sd = 0;
 	late_count = crc_errors = io_errors = 0;
+	audio_diagnostics = audio_status = 0;
+	requested_track = 0;
+#if FF_USE_FASTSEEK
+	data_map_cluster = 0;
+#endif
 	suffix = NULL;
+}
+
+static void index_data_file(void)
+{
+#if FF_USE_FASTSEEK
+	// Build the cluster map before uploading the ROM, outside the game's
+	// seek deadline. Only this read-only MSU-1 file uses the map.
+	data_linkmap[0] = DATA_MAP_WORDS;
+	data_file.cltbl = data_linkmap;
+	DISKLED_ON
+	FRESULT result = f_lseek(&data_file, CREATE_LINKMAP);
+	DISKLED_OFF
+	if (result == FR_OK) {
+		data_map_cluster = data_file.obj.sclust;
+		data_map_size = f_size(&data_file);
+	} else {
+		data_file.cltbl = NULL;
+		if (result != FR_NOT_ENOUGH_CORE) {
+			f_close(&data_file);
+			// A media error while building the index must not leave the
+			// stream attached to a file handle in FatFs' aborted state.
+			data_file_live = data_open = f_open(&data_file, path, FA_READ) == FR_OK;
+		}
+	}
+#endif
 }
 
 void msu1_select_rom(const char *name)
@@ -109,6 +150,8 @@ void msu1_select_rom(const char *name)
 	uint32_t features = user_io_get_core_features();
 	if (suffix && info.fsize && (features & FEAT_SNES_MSU1_DATA))
 		data_file_live = data_open = f_open(&data_file, path, FA_READ) == FR_OK;
+	if (data_open) index_data_file();
+	audio_diagnostics = !!(features & FEAT_SNES_MSU1_AUDIO_STATUS);
 	recovery = data_open && (features & FEAT_SNES_MSU1_RECOVERY);
 	control(recovery ? ENABLE_RECOVERY : data_open ? ENABLE_VIDEO :
 	        suffix ? ENABLE : DISABLE, 0);
@@ -236,6 +279,8 @@ static void read_status(struct msu_status *status)
 	status->audio_flags = SPI(0);
 	status->track = read16();
 	status->free_samples = read16();
+	audio_status = status->audio_flags;
+	requested_track = status->track;
 	if (data_open) {
 		status->data_flags = SPI(0);
 		status->generation = read16();
@@ -258,6 +303,11 @@ static char position_data_file(void)
 		strcpy(suffix, ".msu");
 		data_file_live = f_open(&data_file, path, FA_READ) == FR_OK;
 		if (!data_file_live) return 0;
+#if FF_USE_FASTSEEK
+		if (data_map_cluster && data_file.obj.sclust == data_map_cluster &&
+		    f_size(&data_file) == data_map_size)
+			data_file.cltbl = data_linkmap;
+#endif
 	}
 	return data_offset >= f_size(&data_file) || f_tell(&data_file) == data_offset ||
 	       (f_lseek(&data_file, data_offset) == FR_OK && f_tell(&data_file) == data_offset);
@@ -342,7 +392,9 @@ static void poll_data(const struct msu_status *status)
 	if (data_offset == f_size(&data_file)) {
 		control(DATA_EOF, generation);
 	} else if ((flags & DATA_WAITING) && free_bytes <= status->capacity &&
-	           free_bytes <= DATA_CHUNK + bytes) {
+	           (unsigned)(status->capacity - free_bytes) + bytes >= SEEK_PREFILL) {
+		// Release the game's seek once useful data is available. The
+		// remaining ring space is filled during playback.
 		control(DATA_READY, generation);
 	}
 	return;
@@ -368,9 +420,19 @@ retry:
 
 char msu1_status_line(char *line)
 {
-	if (!recovery) return 0;
-	snprintf(line, 32, " MSU late:%u C:%u E:%u%s", (unsigned)late_count,
-	         (unsigned)crc_errors, (unsigned)io_errors, slow_sd ? " slow" : "");
+	if (!suffix) return 0;
+	if (recovery) {
+		snprintf(line, 32, " MSU late:%u C:%u E:%u%s", (unsigned)late_count,
+		         (unsigned)crc_errors, (unsigned)io_errors, slow_sd ? " slow" : "");
+	} else if (audio_diagnostics) {
+		const char *state = (audio_status & TRACK_REQUEST) ? "busy" :
+		                    (audio_status & TRACK_MISSING) ? "missing" :
+		                    (audio_status & PLAYING) ?
+		                    ((audio_status & REPEAT) ? "loop" : "play") : "stop";
+		snprintf(line, 32, " MSU track:%u %s", (unsigned)requested_track, state);
+	} else {
+		return 0;
+	}
 	return 1;
 }
 
@@ -381,7 +443,10 @@ void msu1_poll(void)
 
 	struct msu_status status;
 	read_status(&status);
-	// Refill PCM before the next video burst or SD save request.
+	// A game waiting on $2000 has a deadline. Outside seeks, keep PCM
+	// ahead of background video reads and SD save requests.
+	char seeking = data_open && (status.data_flags & DATA_WAITING);
+	if (seeking) poll_data(&status);
 	poll_audio(status.audio_flags, status.track, status.free_samples);
-	if (data_open) poll_data(&status);
+	if (data_open && !seeking) poll_data(&status);
 }
