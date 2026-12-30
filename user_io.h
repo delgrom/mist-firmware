@@ -113,6 +113,7 @@
 #define FEAT_SNES_MSU1_DATA 0x100000 // SNES MSU-1 data streaming
 #define FEAT_SNES_MSU1_RECOVERY 0x200000 // Verified MSU-1 sector reads and diagnostics
 #define FEAT_SNES_MSU1_AUDIO_STATUS 0x400000 // Audio playing and error flags
+#define FEAT_IEC        0x80000 // Commodore disk drives on the IEC bus (iec.c)
 
 #define JOY_RIGHT       0x01
 #define JOY_LEFT        0x02

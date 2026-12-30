@@ -11,7 +11,9 @@ TODAY = `date +"%m/%d/%y"`
 
 PRJ = firmware
 SRC = hw/AT91SAM/Cstartup_SAM7.c hw/AT91SAM/hardware.c hw/AT91SAM/spi.c hw/AT91SAM/mmc.c hw/AT91SAM/at91sam_usb.c hw/AT91SAM/usbdev.c
-SRC += fdd.c firmware.c fpga.c hdd.c main.c menu.c menu-minimig.c menu-8bit.c menu_info.c osd.c state.c syscalls.c user_io.c settings.c data_io.c boot.c idxfile.c config.c tos.c ikbd.c xmodem.c ini_parser.c cue_parser.c mist_cfg.c archie.c pcecd.c neocd.c megacd.c psx.c snes.c zx_col.c arc_file.c idx_files.c font.c utils.c serial_sink.c
+SRC += fdd.c firmware.c fpga.c hdd.c main.c menu.c menu-minimig.c menu-8bit.c menu_info.c osd.c state.c syscalls.c user_io.c settings.c data_io.c boot.c idxfile.c config.c tos.c ikbd.c xmodem.c ini_parser.c cue_parser.c mist_cfg.c archie.c pcecd.c neocd.c snes.c zx_col.c arc_file.c idx_files.c font.c utils.c serial_sink.c
+SRC += cd32.c akiko_drive.c megacd.c psx.c
+CFLAGS-psx.o += -Os
 SRC += usb/usb.c usb/max3421e.c usb/usb-max3421e.c usb/usbdebug.c usb/hub.c usb/hid.c usb/hidparser.c usb/xboxusb.c usb/timer.c usb/asix.c usb/pl2303.c usb/storage.c usb/joymapping.c usb/joystick.c
 SRC += usb/rtc.c usb/rtc/i2c-tiny.c usb/rtc/i2c-mcp2221.c usb/rtc/pcf85263.c usb/rtc/ds3231.c
 SRC += fat_compat.c
@@ -27,12 +29,34 @@ LIBDIR   =
 
 # Commandline options for each tool.
 # for ESA11 add -DEMIST
-DFLAGS  = -I. -Iusb -Iarch/ -Ihw/AT91SAM -DMIST -DCONFIG_ARCH_ARMV4TE -DCONFIG_ARCH_ARM -DUSB_STORAGE -DHAVE_MEGACD -DHAVE_PSX -DCUE_MULTI_FILE -DCUE_NAME_POOL=2048 -DHAVE_SNES_MSU1
+DFLAGS  = -I. -Iusb -Iarch/ -Ihw/AT91SAM -DMIST -DCONFIG_ARCH_ARMV4TE -DCONFIG_ARCH_ARM -DUSB_STORAGE -DHAVE_CD32 -DCD32_SHARED_BUFFERS -DHAVE_MEGACD -DHAVE_PSX -DCUE_MULTI_FILE -DCUE_NAME_POOL=2048 -DHAVE_SNES_MSU1
 CFLAGS  = $(DFLAGS) -c -march=armv4t -mtune=arm7tdmi -mthumb -fno-common -O2 --std=gnu99 -fsigned-char -DVDATE=\"`date +"%y%m%d"`\"
 CFLAGS-firmware.o += -marm
-# Leave flash headroom for both CD readers. Keep the transfer paths at -O2.
 CFLAGS-menu.o += -Os
 CFLAGS-menu-8bit.o += -Os
+CFLAGS-menu-minimig.o += -Os
+CFLAGS-config.o += -Os
+CFLAGS-cue_parser.o += -Os
+CFLAGS-ini_parser.o += -Os
+CFLAGS-idx_files.o += -Os
+CFLAGS-boot.o += -Os
+CFLAGS-osd.o += -Os
+CFLAGS-usb/hid.o += -Os
+CFLAGS-usb/hidparser.o += -Os
+CFLAGS-usb/hub.o += -Os
+CFLAGS-usb/joymapping.o += -Os
+CFLAGS-usb/xboxusb.o += -Os
+CFLAGS-usb/asix.o += -Os
+CFLAGS-usb/pl2303.o += -Os
+CFLAGS-usb/rtc/i2c-mcp2221.o += -Os
+CFLAGS-usb/rtc/i2c-tiny.o += -Os
+CFLAGS-ikbd.o += -Os
+CFLAGS-archie.o += -Os
+CFLAGS-arc_file.o += -Os
+CFLAGS-xmodem.o += -Os
+CFLAGS-menu_info.o += -Os
+CFLAGS-mist_cfg.o += -Os
+CFLAGS-settings.o += -Os
 CFLAGS-psx.o += -Os
 CFLAGS-msu1.o += -Os
 CFLAGS += $(CFLAGS-$@)

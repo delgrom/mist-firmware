@@ -11,6 +11,7 @@
 #include "spi.h"
 #include "fat_compat.h"
 #include "font.h"
+#include "cd32.h"
 
 // TODO!
 #ifndef NOSPIN
@@ -312,6 +313,7 @@ static void BootCustomInit()
 void BootInit()
 {
   BootEnableMem();
+  if (cd32_only()) return;
   BootClearScreen(SCREEN_ADDRESS, SCREEN_MEM_SIZE);
   BootUploadLogo();
   BootUploadBall();
@@ -336,6 +338,7 @@ void BootPrintEx(char * str)
 
   iprintf(str);
   iprintf("\r");
+  if (cd32_only()) return;
 
   len = strlen(str);
   len = (len>80) ? 80 : len;
